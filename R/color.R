@@ -30,11 +30,7 @@ annotate <- function(object,by="all",cores=1,...)
 
   if(by=='all' || 'season' %in% by)
   {
-    data$date <- as.Date(object$timestamp)
-    ADD <- suncalc::getSunlightTimes(data=data,keep=c("sunrise","sunset"))
-    ADD$sunrise <- as.numeric(ADD$sunrise)
-    ADD$sunset <- as.numeric(ADD$sunset)
-    ADD <- "day" %#% (ADD$sunset - ADD$sunrise) # fraction of mean day that sun is up
+    ADD <- daylight.duration(object$timestamp,object$latitude,object$longitude)
     object$season <- 2*ADD - 1 # roughly centered on 0 and possibly -1:1
   }
 
@@ -58,6 +54,72 @@ annotate <- function(object,by="all",cores=1,...)
   }
 
   return(object)
+}
+
+
+# fraction of mean day that the sun is above the horizon (-0.833 deg)
+daylight.duration <- function(timestamp,lat,lon)
+{
+  n <- length(timestamp)
+  if(!n) { return(numeric(0)) }
+
+  # Local solar timezone keeps midnight near solar nadir so sunrise/sunset stay in the local day
+  lon.norm <- ((lon + 180) %% 360) - 180
+  off <- round(lon.norm/15)
+  tz <- ifelse(off==0,"UTC",ifelse(off>0,paste0("Etc/GMT-",off),paste0("Etc/GMT+",-off)))
+
+  ADD <- rep(NA_real_,n)
+  HALF.DAY <- 43260 # 12h + 1min buffer for suncalc 1s floor_date rounding
+
+  pick.event <- function(cands,noon,offset)
+  {
+    lo <- noon + min(0,offset)
+    hi <- noon + max(0,offset)
+    out <- rep(NA_real_,length(noon))
+    for(cand in cands)
+    {
+      cand <- as.numeric(cand)
+      hit <- is.na(out) & !is.na(cand) & !is.na(noon) & cand >= lo & cand <= hi
+      out[hit] <- cand[hit]
+    }
+    return(out)
+  }
+
+  for(tzi in unique(tz[!is.na(tz)]))
+  {
+    idx <- which(tz==tzi)
+    d0 <- as.Date(as.POSIXct(timestamp[idx]),tz=tzi)
+    sub <- data.frame(date=d0,lat=lat[idx],lon=lon[idx])
+    res0 <- suncalc::getSunlightTimes(data=sub,keep=c("sunrise","solarNoon","sunset"),tz=tzi)
+    sub$date <- d0 - 1
+    res.m1 <- suncalc::getSunlightTimes(data=sub,keep=c("sunrise","sunset"),tz=tzi)
+    sub$date <- d0 + 1
+    res.p1 <- suncalc::getSunlightTimes(data=sub,keep=c("sunrise","sunset"),tz=tzi)
+
+    noon <- as.numeric(res0$solarNoon)
+    sunrise <- pick.event(list(res0$sunrise,res.m1$sunrise,res.p1$sunrise),noon,-HALF.DAY)
+    sunset <- pick.event(list(res0$sunset,res.m1$sunset,res.p1$sunset),noon,+HALF.DAY)
+
+    dl <- "day" %#% (sunset - sunrise)
+
+    # suncalc drops the second event when two occur on one calendar day; infer by symmetry around solarNoon
+    only.rise <- is.na(sunset) & !is.na(sunrise)
+    only.set <- is.na(sunrise) & !is.na(sunset)
+    dl[only.rise] <- "day" %#% (2*(noon[only.rise] - sunrise[only.rise]))
+    dl[only.set] <- "day" %#% (2*(sunset[only.set] - noon[only.set]))
+
+    # Polar day or polar night when neither sunrise nor sunset exists
+    both.na <- is.na(sunrise) & is.na(sunset) & !is.na(noon)
+    if(any(both.na))
+    {
+      alt <- suncalc::getSunlightPosition(data=data.frame(date=res0$solarNoon[both.na],lat=lat[idx[both.na]],lon=lon[idx[both.na]]),keep="altitude")$altitude
+      dl[both.na] <- ifelse(alt > -0.833*pi/180, 1, 0)
+    }
+
+    ADD[idx] <- clamp(dl,0,1)
+  }
+
+  return(ADD)
 }
 
 
