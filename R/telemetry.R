@@ -1209,9 +1209,11 @@ as.telemetry.data.frame <- function(object,timeformat="auto",timezone="UTC",proj
     DATA$speed <- COL
     COL <- ATTRIBUTE$heading
     COL <- pull.column(object,COL)
-    if(length(COL))
+    # A velocity requires both speed and heading at the same fix.
+    if(length(COL) && any(!is.na(DATA$speed) & !is.na(COL)))
     {
       DATA$heading <- COL
+      DATA$speed[is.na(COL)] <- NA
 
       ####################
       # SPEED ERE
