@@ -54,8 +54,9 @@ methods::setMethod("writeRaster",methods::signature(x="UD",filename="character")
 # Is contour A inside contour B
 inside <- function(A,B)
 {
-  result <- mode(sp::point.in.polygon(A$x,A$y,B$x,B$y))
-  if(1<=result && result<=2) { return(1) } else { return(0) }
+  result <- sp::point.in.polygon(A$x,A$y,B$x,B$y)
+  # Require an interior vertex and no exterior vertices.
+  any(result==1L) && !any(result==0L)
 }
 
 
@@ -132,19 +133,26 @@ SpatialPolygonsDataFrame.UD <- function(object,level.UD=0.95,level=0.95,convex=F
         } # no changes made, consider next match
       } # no more disconnected segments
 
-      # create contour heirarchy matrix (half of it)
-      H <- array(0,c(1,1)*length(CL))
-      for(row in 1:length(CL))
+      # Locate enclosing contours regardless of their order. Screen by
+      # bounding box before testing vertices on potentially large rings.
+      box <- vapply(CL,function(cl) c(range(cl$x),range(cl$y)),numeric(4))
+      parents <- lapply(seq_along(CL),function(j)
       {
-        for(col in row:length(CL))
-        { H[row,col] <- inside(CL[[row]],CL[[col]]) }
+        candidates <- which(box[1,]<=box[1,j] & box[2,]>=box[2,j] &
+                            box[3,]<=box[3,j] & box[4,]>=box[4,j])
+        candidates <- candidates[candidates!=j]
+        candidates[vapply(CL[candidates],function(cl) inside(CL[[j]],cl),logical(1))]
+      })
+      depth <- lengths(parents)
+      hole <- is.odd(depth)
+
+      # terra associates each hole with the preceding outer ring.
+      shell <- seq_along(CL)
+      for(j in which(hole))
+      {
+        enclosing <- parents[[j]]
+        shell[j] <- enclosing[which.max(depth[enclosing])]
       }
-
-      # number of contours that this contour is inside
-      I <- rowSums(H)
-
-      # if I is odd, then you are a hole inside a positive area
-      hole <- is.odd(I)
 
       # polygon
       polygons[[i]] <- list()
@@ -152,7 +160,7 @@ SpatialPolygonsDataFrame.UD <- function(object,level.UD=0.95,level=0.95,convex=F
       { polygons[[i]][[j]] <- sp::Polygon( cbind( CL[[j]]$x , CL[[j]]$y ) , hole=hole[j] ) }
 
       # polygonS
-      polygons[[i]] <- sp::Polygons(polygons[[i]],ID=ID[i])
+      polygons[[i]] <- sp::Polygons(polygons[[i]][order(shell,hole)],ID=ID[i])
     }
     else # if(convex)
     {
